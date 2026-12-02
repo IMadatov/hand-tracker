@@ -650,6 +650,7 @@ int main(int argc, char** argv) {
   cfg.max_hands = opts.max_hands;
   cfg.intra_op_threads = opts.threads;
   cfg.redetect_interval = opts.redetect_interval;
+  cfg.input_mirrored = opts.mirror ? 1 : 0;
 
   char err_buf[256] = {};
   std::unique_ptr<ht_tracker, decltype(&ht_tracker_destroy)> tracker(
@@ -754,11 +755,14 @@ int main(int argc, char** argv) {
                 << " (" << std::fixed << std::setprecision(1) << proc_ms
                 << " ms)";
       for (int i = 0; i < drawn_count; ++i) {
+        const float tip_wz_cm = hands[i].world_landmarks[8].z * 100.0f;
         std::cout << " [id=" << hands[i].track_id << " "
                   << ht_handedness_name(hands[i].handedness)
                   << " p=" << std::setprecision(2) << hands[i].presence
                   << " wrist=(" << hands[i].landmarks[0].x << ","
-                  << hands[i].landmarks[0].y << ")]";
+                  << hands[i].landmarks[0].y << ")"
+                  << " tip_z=" << std::setprecision(3) << hands[i].landmark_z[8]
+                  << " tip_wz=" << std::setprecision(1) << tip_wz_cm << "cm]";
       }
       std::cout << "\n";
     } else {
@@ -767,9 +771,25 @@ int main(int argc, char** argv) {
 
       if (frame_end - last_title_tp >= std::chrono::milliseconds(200)) {
         std::ostringstream title;
-        title << "hand-tracker | hands: " << hand_count << " | "
-              << std::fixed << std::setprecision(1) << ema_fps << " fps ("
-              << proc_ms << " ms) | Esc/q to quit";
+        title << "hand-tracker | hands: " << hand_count;
+        if (drawn_count > 0) {
+          title << " [";
+          for (int i = 0; i < drawn_count; ++i) {
+            if (i > 0) title << ", ";
+            const int pct =
+                static_cast<int>(std::lround(hands[i].handedness_score * 100.0f));
+            title << ht_handedness_name(hands[i].handedness) << " " << pct
+                  << "%";
+          }
+          title << "]";
+        }
+        title << " | " << std::fixed << std::setprecision(1) << ema_fps
+              << " fps (" << proc_ms << " ms)";
+        if (drawn_count > 0) {
+          title << " | tip z: " << (hands[0].world_landmarks[8].z * 100.0f)
+                << "cm";
+        }
+        title << " | Esc/q to quit";
         window.SetTitle(title.str());
         last_title_tp = frame_end;
       }

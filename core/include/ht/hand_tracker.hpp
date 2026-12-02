@@ -81,6 +81,13 @@ struct HandTrackerConfig {
   // frame (1 = every frame). Empty scenes (0 active slots) always detect
   // immediately. Must be >= 1; the constructor throws otherwise.
   int redetect_interval = 1;
+
+  // MediaPipe's handedness classifier assumes horizontally mirrored (selfie)
+  // frames where `0 = Left, 1 = Right`. Set `true` if frames passed to
+  // Process() are already mirrored horizontally; leave `false` for raw camera
+  // frames so the tracker complements `1 - score` and reported Left/Right
+  // always refers to the user's physical hand.
+  bool input_mirrored = false;
 };
 
 }  // namespace ht

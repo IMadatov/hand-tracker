@@ -29,7 +29,7 @@ extern "C" {
 
 #define HT_LANDMARK_COUNT 21
 
-#define HT_ABI_VERSION 2
+#define HT_ABI_VERSION 4
 HT_API int32_t ht_abi_version(void);
 
 typedef enum {
@@ -51,12 +51,20 @@ typedef struct {
 } ht_point;
 
 typedef struct {
+  float x;
+  float y;
+  float z;
+} ht_point3;
+
+typedef struct {
   uint32_t track_id;
   int32_t handedness;
   float handedness_score;
   float presence;
   int64_t timestamp_us;
   ht_point landmarks[HT_LANDMARK_COUNT];
+  float landmark_z[HT_LANDMARK_COUNT];
+  ht_point3 world_landmarks[HT_LANDMARK_COUNT];
 } ht_hand;
 
 typedef struct {
@@ -76,6 +84,7 @@ typedef struct {
   float min_presence;
   int32_t intra_op_threads;
   int32_t redetect_interval;
+  int32_t input_mirrored;
 } ht_config;
 
 HT_API void ht_config_defaults(ht_config* out);

@@ -54,12 +54,10 @@ class ScopedTimer {
 // is not the one this code was written against, which is a hard failure, not
 // something to guess around.
 constexpr const char* kPalmOutputs[] = {"Identity", "Identity_1"};
-// The landmark model also declares "Identity_3" (world-space landmarks in
-// metres). We deliberately do not request it: nothing in this phase consumes
-// world landmarks, and omitting an output lets ORT prune the subgraph that
-// produces it.
+// Request all 4 outputs from docs/models.md, including Identity_3 (metric
+// world-space landmarks in metres).
 constexpr const char* kLandmarkOutputs[] = {"Identity", "Identity_1",
-                                            "Identity_2"};
+                                            "Identity_2", "Identity_3"};
 
 constexpr int kNumLandmarks = 21;
 
@@ -506,6 +504,8 @@ class HandTrackerOnnx::Impl {
     }
 
     std::array<Point2, kNumLandmarks> landmarks{};
+    std::array<float, kNumLandmarks> landmark_z{};
+    std::array<Point3, kNumLandmarks> world_landmarks{};
     float presence = 0.0f;
     float handedness_score = 0.0f;
 
@@ -519,7 +519,7 @@ class HandTrackerOnnx::Impl {
 
       std::vector<Ort::Value> outputs = landmark_session_.Run(
           Ort::RunOptions{nullptr}, input_names, &input, 1, kLandmarkOutputs,
-          3);
+          4);
 
       const float* raw = outputs[0].GetTensorData<float>();
       // Ruling T8-D: Identity_1 and Identity_2 are ALREADY probabilities --
@@ -529,18 +529,28 @@ class HandTrackerOnnx::Impl {
       // whose sigmoid lives inside DecodePalmDetections.
       presence = outputs[1].GetTensorData<float>()[0];
       handedness_score = outputs[2].GetTensorData<float>()[0];
+      const float* raw_world = outputs[3].GetTensorData<float>();
 
       // Ruling T8-C: output 0 is 21 x (x, y, z) with x and y in PIXELS
       // relative to the model's own 224x224 input, not normalized. Dividing
-      // by the input side is what makes them crop-normalized 0..1, which is
-      // the space CropToFrame inverts. z is a relative depth in the same
-      // pixel scale and is not part of HandObservation, so it is dropped.
+      // by the input side gives crop-normalized 0..1 coordinates; z uses the
+      // same pixel scale and is scaled to frame width (`slot.crop_roi.w`).
       const float inv_side = 1.0f / static_cast<float>(landmark_side_);
+      const float cos_r = std::cos(slot.crop_roi.rotation_rad);
+      const float sin_r = std::sin(slot.crop_roi.rotation_rad);
       for (int i = 0; i < kNumLandmarks; ++i) {
         const Point2 in_crop{raw[i * 3 + 0] * inv_side,
                              raw[i * 3 + 1] * inv_side};
         landmarks[static_cast<std::size_t>(i)] =
             CropToFrame(slot.crop_roi, aspect, in_crop);
+        landmark_z[static_cast<std::size_t>(i)] =
+            (raw[i * 3 + 2] * inv_side) * slot.crop_roi.w;
+
+        const float wx = raw_world[i * 3 + 0];
+        const float wy = raw_world[i * 3 + 1];
+        const float wz = raw_world[i * 3 + 2];
+        world_landmarks[static_cast<std::size_t>(i)] =
+            Point3{wx * cos_r - wy * sin_r, wx * sin_r + wy * cos_r, wz};
       }
     }
 
@@ -557,23 +567,25 @@ class HandTrackerOnnx::Impl {
 
     HandObservation obs{};
     obs.track_id = slot.t.id;
-    // Ruling T8-E: which side of the 0.5 split means Left and which means
-    // Right is NOT DETERMINED -- MediaPipe's handedness.txt label map has not
-    // been fetched, and the convention additionally flips under input
-    // mirroring (docs/models.md, "Handedness label order"). Smooth the raw
-    // score per slot with an EMA + hysteresis band so single-frame noise near
-    // 0.5 does not flicker the label every frame.
+    // MediaPipe's handedness.txt maps 0 -> Left, 1 -> Right assuming a
+    // mirrored (selfie-view) image (verified from mediapipe handedness.txt and
+    // opencv_zoo mp_handpose.py). Complement for un-mirrored frames so reported
+    // handedness always refers to the user's physical hand, and smooth per slot
+    // with an EMA + hysteresis band so single-frame noise near 0.5 does not
+    // flicker the label.
+    const float right_prob =
+        config_.input_mirrored ? handedness_score : (1.0f - handedness_score);
     constexpr float kHandednessAlpha = 0.35f;
     constexpr float kHandednessLow = 0.40f;
     constexpr float kHandednessHigh = 0.60f;
     if (!slot.has_handedness_ema) {
-      slot.handedness_ema = handedness_score;
+      slot.handedness_ema = right_prob;
       slot.has_handedness_ema = true;
       slot.t.handedness =
-          (handedness_score >= 0.5f) ? Handedness::Right : Handedness::Left;
+          (right_prob >= 0.5f) ? Handedness::Right : Handedness::Left;
     } else {
       slot.handedness_ema =
-          kHandednessAlpha * handedness_score +
+          kHandednessAlpha * right_prob +
           (1.0f - kHandednessAlpha) * slot.handedness_ema;
       if (slot.t.handedness == Handedness::Right &&
           slot.handedness_ema < kHandednessLow) {
@@ -595,6 +607,8 @@ class HandTrackerOnnx::Impl {
     obs.handedness_score = std::min(1.0f, std::max(0.5f, chosen_prob));
     obs.presence = presence;
     obs.landmarks = landmarks;
+    obs.landmark_z = landmark_z;
+    obs.world_landmarks = world_landmarks;
     obs.timestamp_us = timestamp_us;
     out.push_back(obs);
     out_slot_indices_.push_back(slot_index);

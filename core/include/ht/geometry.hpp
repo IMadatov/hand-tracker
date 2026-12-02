@@ -10,6 +10,11 @@ struct Point2 {
   float x, y;
 };
 
+// A 3D point (e.g., metric world-space hand landmarks in meters).
+struct Point3 {
+  float x, y, z;
+};
+
 // An axis-aligned rectangle, normalized to the full frame in the same sense
 // as Point2. (x, y) is the top-left corner; w and h are width and height.
 struct Rect {

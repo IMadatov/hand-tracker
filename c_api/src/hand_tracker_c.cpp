@@ -33,6 +33,13 @@ static_assert(static_cast<int>(ht::Handedness::Right) == HT_HANDEDNESS_RIGHT,
 static_assert(std::tuple_size<decltype(ht::HandObservation::landmarks)>::value ==
                   HT_LANDMARK_COUNT,
               "ABI: HandObservation::landmarks size");
+static_assert(std::tuple_size<decltype(ht::HandObservation::landmark_z)>::value ==
+                  HT_LANDMARK_COUNT,
+              "ABI: HandObservation::landmark_z size");
+static_assert(
+    std::tuple_size<decltype(ht::HandObservation::world_landmarks)>::value ==
+        HT_LANDMARK_COUNT,
+    "ABI: HandObservation::world_landmarks size");
 
 void WriteError(const std::string& message, char* out, int32_t capacity) {
   if (out == nullptr || capacity <= 0) return;
@@ -98,6 +105,7 @@ void ht_config_defaults(ht_config* out) {
   defaults.min_presence = 0.5f;
   defaults.intra_op_threads = 1;
   defaults.redetect_interval = 1;
+  defaults.input_mirrored = 0;
   *out = defaults;
 }
 
@@ -127,6 +135,7 @@ ht_tracker* ht_tracker_create(const ht_config* config, char* error,
     cfg.min_presence = config->min_presence;
     cfg.intra_op_threads = config->intra_op_threads;
     cfg.redetect_interval = config->redetect_interval;
+    cfg.input_mirrored = (config->input_mirrored != 0);
 
     auto handle = std::make_unique<ht_tracker>();
     handle->tracker = std::make_unique<ht::HandTrackerOnnx>(cfg);
@@ -195,6 +204,10 @@ int32_t ht_tracker_process(ht_tracker* tracker, const ht_image* image,
       dst.timestamp_us = src.timestamp_us;
       for (std::size_t k = 0; k < HT_LANDMARK_COUNT; ++k) {
         dst.landmarks[k] = ht_point{src.landmarks[k].x, src.landmarks[k].y};
+        dst.landmark_z[k] = src.landmark_z[k];
+        dst.world_landmarks[k] = ht_point3{src.world_landmarks[k].x,
+                                           src.world_landmarks[k].y,
+                                           src.world_landmarks[k].z};
       }
     }
 

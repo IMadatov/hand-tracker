@@ -13,7 +13,7 @@ ORT-free core, an ONNX Runtime backend, and a pure C ABI shared library.
 
 ### Build Options
 
-- `HT_BUILD_ORT` (default `ON`): Fetch ONNX Runtime 1.18.1 + ONNX models and build `ht::ort`.
+- `HT_BUILD_ORT` (default `ON`): Fetch ONNX Runtime 1.23.2 + ONNX models and build `ht::ort`.
 - `HT_BUILD_C_API` (default `ON` when top-level): Build `ht::c` (`libhand_tracker`).
 - `HT_BUILD_TESTS` (default `ON` when top-level): Build unit and tracker tests.
 - `HT_BUILD_TOOLS` (default `ON` when top-level): Build `validate_models`.

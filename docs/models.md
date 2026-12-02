@@ -42,36 +42,19 @@ CC BY-SA 4.0, source: Wikimedia Commons, see "Fixture image" below).
 
 ## ONNX Runtime
 
-- **Version pinned:** 1.18.1 — chosen because it is a recent stable tagged
-  release with published Linux x64 and Windows x64 archives.
-- **Linux archive:** `onnxruntime-linux-x64-1.18.1.tgz`
-  SHA256 (OBSERVED, re-computed from the archive actually present in the build
-  tree at `build/_deps/onnxruntime_release-subbuild/.../src/`, i.e. the bytes
-  CMake really downloaded and hash-checked):
-  `a0994512ec1e1debc00c18bfc7a5f16249f6ebd6a6128ff2034464cc380ea211`
-- **Windows archive:** `onnxruntime-win-x64-1.18.1.zip`, 60,979,938 bytes
-  SHA256 (OBSERVED, see correction note below):
-  `53fb7226fe3cf16001afd1eae79e35f891a20e80bd686185d62ea878e6f9b1a6`
-  **NOT runtime-tested** — this sandbox is Linux-only, so the Windows archive
-  was hash-verified and its contents listed, but never linked or run. Structural
-  check only: the zip contains `onnxruntime-win-x64-1.18.1/lib/onnxruntime.dll`
-  and `.../lib/onnxruntime.lib`, which is what `FetchOnnxRuntime.cmake` expects
-  at `${SOURCE_DIR}/lib/` after FetchContent strips the top-level directory.
-- Both archives were downloaded directly from
-  `https://github.com/microsoft/onnxruntime/releases/download/v1.18.1/...`
-  (the official release, not a mirror).
-
-**Correction note (both ONNX Runtime hashes were wrong in the first revision).**
-The first revision of this document recorded the Linux hash with only 63 hex
-digits (a truncated transcription) and recorded the Windows hash as
-`07d64003...ab9512`, which is simply not the hash of that asset. Both have been
-re-derived from bytes and replaced:
-
-- Linux: re-hashed from the archive in the build tree — the exact bytes CMake
-  downloaded and accepted against `URL_HASH`. 64 digits, ends `...380ea211`.
-- Windows: re-downloaded twice, independently, streaming to a SHA256 accumulator;
-  both passes agreed on `53fb7226...f9b1a6`, and the payload was confirmed to be
-  a real 28-entry zip holding `onnxruntime.dll`/`onnxruntime.lib`.
+- **Version pinned:** 1.23.2 — fetched from the official Microsoft NuGet
+  package (`https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.23.2/microsoft.ml.onnxruntime.1.23.2.nupkg`,
+  123,371,574 bytes), which bundles headers (`build/native/include/`) and
+  prebuilt shared libraries for `linux-x64`, `linux-arm64`, `win-x64`,
+  `win-arm64`, `osx-x64`, and `osx-arm64` in one archive (replacing the older
+  GitHub `1.18.1` release URL that began returning HTTP 404).
+- **SHA256 (OBSERVED):**
+  `25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a`
+  - Linux `x64` (`runtimes/linux-x64/native/libonnxruntime.so`, `SONAME`
+    `libonnxruntime.so.1`) is built, linked, and runtime-tested here.
+  - Windows (`win-x64`/`win-arm64`) and macOS (`osx-arm64`/`osx-x64`) entries
+    were structurally verified inside the archive (`onnxruntime.dll` +
+    `onnxruntime.lib`, `libonnxruntime.dylib`), not compiled/run on those OSes.
 
 The Windows error was **not** cosmetic and not confined to this document: the
 same wrong value was in `cmake/FetchOnnxRuntime.cmake`, so **every Windows
@@ -316,15 +299,15 @@ distinction between the two models matters.
   `hand_landmark_cpu.pbtxt`. Instead `TensorsToClassificationCalculator` with
   `binary_classification: true` and `top_k: 1` turns the single score into one
   labelled class, which is an implicit `0.5` split between the two labels.
-- **Handedness label order: NOT DETERMINED.** Which side of that split means
-  "Left" and which means "Right" is set by
-  `label_map_path: "mediapipe/modules/hand_landmark/handedness.txt"`, a file
-  no task so far has fetched. Task 10 ran the mirror experiment described
-  under "Handedness mirror experiment" below, which pins the *flip* but
-  cannot pin the absolute side; the marker therefore stays. Also note
-  MediaPipe's own docs warn handedness assumes a mirrored (selfie-view)
-  input image, so the convention flips with input mirroring. Recorded as a
-  gap, not an assumption.
+- **Handedness label order: OBSERVED.** MediaPipe's
+  `mediapipe/modules/hand_landmark/handedness.txt` maps index `0` to `Left`
+  and index `1` to `Right` (`Left\nRight`), and `opencv_zoo`'s
+  `mp_handpose.py` documents the raw scalar identically as
+  `(left)[0, 1](right)`. MediaPipe's handedness classifier assumes a
+  horizontally mirrored (selfie-view) image, so `HandTrackerOnnx` uses
+  `handedness_score` directly when `input_mirrored == true` and complements
+  `1.0f - handedness_score` when `input_mirrored == false` so `Left`/`Right`
+  always names the user's physical hand.
 
 ### Handedness mirror experiment — OBSERVED (Task 10, ruling T10-B)
 
