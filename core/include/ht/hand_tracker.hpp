@@ -75,6 +75,12 @@ struct HandTrackerConfig {
   // left at the ORT default so that timing measurements are reproducible and
   // callers can vary it deliberately.
   int intra_op_threads = 1;
+
+  // When at least one hand is already tracked and another slot is free, run
+  // the palm detector once every `redetect_interval` frames instead of every
+  // frame (1 = every frame). Empty scenes (0 active slots) always detect
+  // immediately. Must be >= 1; the constructor throws otherwise.
+  int redetect_interval = 1;
 };
 
 }  // namespace ht

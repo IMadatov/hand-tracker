@@ -192,6 +192,10 @@ class HandTrackerOnnx::Impl {
     if (config.max_hands < 1) {
       throw std::invalid_argument("HandTrackerOnnx: max_hands must be >= 1");
     }
+    if (config.redetect_interval < 1) {
+      throw std::invalid_argument(
+          "HandTrackerOnnx: redetect_interval must be >= 1");
+    }
     // The upper bound is not arbitrary and not a policy choice: it is derived
     // from the association layer. AssignDetectionsToSlots considers only the
     // first kMaxAssociationEntries slots AND the first kMaxAssociationEntries
@@ -210,6 +214,8 @@ class HandTrackerOnnx::Impl {
 
     slots_.assign(static_cast<std::size_t>(config.max_hands), Slot{});
     assoc_slots_.reserve(slots_.size());
+    out_slot_indices_.reserve(slots_.size());
+    out_dropped_.reserve(slots_.size());
 
     palm_decode_opts_ = PalmDecodeDefaults();
     // How many detections the decoder is asked for. This is HEADROOM, not a
@@ -268,6 +274,7 @@ class HandTrackerOnnx::Impl {
   void Process(const ImageView& frame, std::int64_t timestamp_us,
                std::vector<HandObservation>& out) {
     out.clear();
+    out_slot_indices_.clear();
     ScopedTimer total(timing_, TimingStage::Total);
 
     const float aspect =
@@ -280,22 +287,40 @@ class HandTrackerOnnx::Impl {
     // (ruling T10-F; HandTracker.ReDetectsAfterHandDisappears pins the same
     // ordering for the single-hand case).
     //
-    // Ruling T10-D, a performance fact: this fires the palm detector on EVERY
-    // frame for as long as any slot is empty. A scene with one hand visible
-    // and max_hands = 2 therefore pays for palm detection every single frame,
-    // indefinitely. That matches MediaPipe and is deliberate (there is no
-    // throttle here), so PalmDetect calls per frame should be monitored
-    // alongside mean PalmDetect stage time.
-    if (AnySlotInactive()) DetectAndFillFreeSlots(frame, aspect);
+    // Empty scenes (no active slots) detect immediately on every frame. When
+    // some slots are active and others are free, re-detection runs once every
+    // `config_.redetect_interval` frames so single-hand tracking with
+    // max_hands > 1 avoids paying palm-detection overhead on every frame.
+    if (!AnySlotActive()) {
+      DetectAndFillFreeSlots(frame, aspect);
+      frames_until_redetect_ = (AnySlotActive() && AnySlotInactive())
+                                   ? (config_.redetect_interval - 1)
+                                   : 0;
+    } else if (AnySlotInactive()) {
+      if (frames_until_redetect_ == 0) {
+        DetectAndFillFreeSlots(frame, aspect);
+        frames_until_redetect_ =
+            AnySlotInactive() ? (config_.redetect_interval - 1) : 0;
+      } else {
+        --frames_until_redetect_;
+      }
+    } else {
+      frames_until_redetect_ = 0;
+    }
 
     for (std::size_t i = 0; i < slots_.size(); ++i) {
       if (!slots_[i].t.active) continue;
       RunLandmarksForSlot(i, frame, aspect, timestamp_us, out);
     }
+
+    if (out.size() > 1) {
+      SuppressDuplicateSlots(aspect, out);
+    }
   }
 
   void Reset() {
     for (Slot& s : slots_) s = Slot{};
+    frames_until_redetect_ = 0;
   }
 
  private:
@@ -322,6 +347,13 @@ class HandTrackerOnnx::Impl {
           "(expected [1," +
           std::to_string(anchors_.size()) + ",18])");
     }
+  }
+
+  bool AnySlotActive() const {
+    for (const Slot& s : slots_) {
+      if (s.t.active) return true;
+    }
+    return false;
   }
 
   bool AnySlotInactive() const {
@@ -458,6 +490,8 @@ class HandTrackerOnnx::Impl {
       slot.t.handedness = Handedness::Unknown;
       slot.t.misses = 0;
       slot.t.active = true;
+      slot.has_handedness_ema = false;
+      slot.handedness_ema = 0.5f;
     }
   }
 
@@ -526,32 +560,121 @@ class HandTrackerOnnx::Impl {
     // Ruling T8-E: which side of the 0.5 split means Left and which means
     // Right is NOT DETERMINED -- MediaPipe's handedness.txt label map has not
     // been fetched, and the convention additionally flips under input
-    // mirroring (docs/models.md, "Handedness label order"). This
-    // assignment is therefore a placeholder ordering: it guarantees a side is
-    // assigned (never Unknown) but must not be trusted as Left-vs-Right until
-    // the label map is resolved.
-    obs.handedness =
-        (handedness_score >= 0.5f) ? Handedness::Right : Handedness::Left;
-    // Invariant upkeep only: kept in sync with the emitted observation so the
-    // slot never carries a value contradicting what was reported for the same
-    // frame.
-    slot.t.handedness = obs.handedness;
-    // Confidence in the chosen class, i.e. the distance of the binary score
-    // from the 0.5 split, expressed as a probability in [0.5, 1].
-    obs.handedness_score = (handedness_score >= 0.5f) ? handedness_score
-                                                      : 1.0f - handedness_score;
+    // mirroring (docs/models.md, "Handedness label order"). Smooth the raw
+    // score per slot with an EMA + hysteresis band so single-frame noise near
+    // 0.5 does not flicker the label every frame.
+    constexpr float kHandednessAlpha = 0.35f;
+    constexpr float kHandednessLow = 0.40f;
+    constexpr float kHandednessHigh = 0.60f;
+    if (!slot.has_handedness_ema) {
+      slot.handedness_ema = handedness_score;
+      slot.has_handedness_ema = true;
+      slot.t.handedness =
+          (handedness_score >= 0.5f) ? Handedness::Right : Handedness::Left;
+    } else {
+      slot.handedness_ema =
+          kHandednessAlpha * handedness_score +
+          (1.0f - kHandednessAlpha) * slot.handedness_ema;
+      if (slot.t.handedness == Handedness::Right &&
+          slot.handedness_ema < kHandednessLow) {
+        slot.t.handedness = Handedness::Left;
+      } else if (slot.t.handedness == Handedness::Left &&
+                 slot.handedness_ema > kHandednessHigh) {
+        slot.t.handedness = Handedness::Right;
+      } else if (slot.t.handedness == Handedness::Unknown) {
+        slot.t.handedness =
+            (slot.handedness_ema >= 0.5f) ? Handedness::Right : Handedness::Left;
+      }
+    }
+    obs.handedness = slot.t.handedness;
+    // Confidence in the chosen class, clamped to [0.5, 1] inside the
+    // hysteresis band so it stays consistent with the latched label.
+    const float chosen_prob = (obs.handedness == Handedness::Right)
+                                  ? slot.handedness_ema
+                                  : (1.0f - slot.handedness_ema);
+    obs.handedness_score = std::min(1.0f, std::max(0.5f, chosen_prob));
     obs.presence = presence;
     obs.landmarks = landmarks;
     obs.timestamp_us = timestamp_us;
     out.push_back(obs);
+    out_slot_indices_.push_back(slot_index);
 
     // Seed THIS slot's next-frame crop ROI from its own landmarks, which is
     // what lets the detector be skipped entirely while every slot holds, and
-    // refresh the (tight, differently-shaped) rect the association layer
-    // compares against palm boxes. See TightLandmarkBox for why these two are
-    // not the same rectangle.
+    // refresh the tight association rect squared on its long side in pixel
+    // space so flat/horizontal hands stay commensurable with palm boxes.
     slot.crop_roi = RoiFromLandmarks(landmarks, aspect, landmark_roi_opts_);
-    slot.t.roi = Unrotated(TightLandmarkBox(landmarks, landmark_roi_opts_));
+    slot.t.roi = SquareLong(
+        Unrotated(TightLandmarkBox(landmarks, landmark_roi_opts_)), aspect);
+  }
+
+  static float PalmScale(const std::array<Point2, kNumLandmarks>& lm,
+                         float aspect) {
+    const float dx = (lm[9].x - lm[0].x) * aspect;
+    const float dy = lm[9].y - lm[0].y;
+    return std::max(std::hypot(dx, dy), 1e-4f);
+  }
+
+  static float MeanLandmarkDistance(
+      const std::array<Point2, kNumLandmarks>& a,
+      const std::array<Point2, kNumLandmarks>& b, float aspect) {
+    float sum = 0.0f;
+    for (int k = 0; k < kNumLandmarks; ++k) {
+      const float dx = (a[k].x - b[k].x) * aspect;
+      const float dy = a[k].y - b[k].y;
+      sum += std::hypot(dx, dy);
+    }
+    return sum / static_cast<float>(kNumLandmarks);
+  }
+
+  // Prevents two slots from remaining stacked on the same physical hand when
+  // pre-landmark box association misses (e.g. flat side-view hands). Keeps the
+  // older track (smaller track_id) and deactivates the duplicate slot.
+  void SuppressDuplicateSlots(float aspect, std::vector<HandObservation>& out) {
+    constexpr float kDuplicateBoxIou = 0.50f;
+    constexpr float kDuplicateMeanDistRatio = 0.35f;
+
+    const std::size_t n = out.size();
+    out_dropped_.assign(n, 0);
+
+    for (std::size_t i = 0; i < n; ++i) {
+      if (out_dropped_[i] != 0) continue;
+      const Rect box_i =
+          BoundingBox(out[i].landmarks.data(), kNumLandmarks);
+      const float scale_i = PalmScale(out[i].landmarks, aspect);
+
+      for (std::size_t j = i + 1; j < n; ++j) {
+        if (out_dropped_[j] != 0) continue;
+        const Rect box_j =
+            BoundingBox(out[j].landmarks.data(), kNumLandmarks);
+        const float box_iou = IoU(box_i, box_j);
+        const float min_scale =
+            std::min(scale_i, PalmScale(out[j].landmarks, aspect));
+        const float mean_dist =
+            MeanLandmarkDistance(out[i].landmarks, out[j].landmarks, aspect);
+
+        if (box_iou > kDuplicateBoxIou ||
+            mean_dist < kDuplicateMeanDistRatio * min_scale) {
+          const bool keep_i =
+              (out[i].track_id < out[j].track_id) ||
+              (out[i].track_id == out[j].track_id &&
+               out[i].presence >= out[j].presence);
+          const std::size_t dup = keep_i ? j : i;
+          out_dropped_[dup] = 1;
+          slots_[out_slot_indices_[dup]].t.active = false;
+          if (!keep_i) break;
+        }
+      }
+    }
+
+    std::size_t write = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      if (out_dropped_[i] == 0) {
+        if (write != i) out[write] = out[i];
+        ++write;
+      }
+    }
+    out.resize(write);
   }
 
   HandTrackerConfig config_;
@@ -590,6 +713,8 @@ class HandTrackerOnnx::Impl {
   struct Slot {
     TrackSlot t{};
     RotatedRect crop_roi{};
+    bool has_handedness_ema = false;
+    float handedness_ema = 0.5f;
   };
 
   // Tracking state: exactly one slot per hand, sized once from
@@ -621,6 +746,9 @@ class HandTrackerOnnx::Impl {
   std::vector<PalmDetection> framed_;
   std::vector<TrackSlot> assoc_slots_;
   std::vector<int> assignment_;
+  std::vector<std::size_t> out_slot_indices_;
+  std::vector<std::uint8_t> out_dropped_;
+  int frames_until_redetect_ = 0;
 };
 
 HandTrackerOnnx::HandTrackerOnnx(const HandTrackerConfig& config,

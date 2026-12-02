@@ -76,4 +76,4 @@ cmake --build build --target hand_preview
 ./build/examples/hand_preview --device /dev/video0
 ```
 
-Options: `--device PATH`, `--width N`, `--height N`, `--max-hands N`, `--threads N`, `--no-mirror`, `--fixture`, `--frames N`, `--headless`. Press `Esc` or `q` (or close the window) to exit.
+Options: `--device PATH`, `--width N`, `--height N`, `--max-hands N`, `--threads N`, `--redetect-interval N`, `--no-mirror`, `--fixture`, `--frames N`, `--headless`. Press `Esc` or `q` (or close the window) to exit.

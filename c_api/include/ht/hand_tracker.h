@@ -29,7 +29,7 @@ extern "C" {
 
 #define HT_LANDMARK_COUNT 21
 
-#define HT_ABI_VERSION 1
+#define HT_ABI_VERSION 2
 HT_API int32_t ht_abi_version(void);
 
 typedef enum {
@@ -75,6 +75,7 @@ typedef struct {
   int32_t max_hands;
   float min_presence;
   int32_t intra_op_threads;
+  int32_t redetect_interval;
 } ht_config;
 
 HT_API void ht_config_defaults(ht_config* out);

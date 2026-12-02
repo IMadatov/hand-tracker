@@ -97,6 +97,7 @@ void ht_config_defaults(ht_config* out) {
   defaults.max_hands = 2;
   defaults.min_presence = 0.5f;
   defaults.intra_op_threads = 1;
+  defaults.redetect_interval = 1;
   *out = defaults;
 }
 
@@ -125,6 +126,7 @@ ht_tracker* ht_tracker_create(const ht_config* config, char* error,
     cfg.max_hands = config->max_hands;
     cfg.min_presence = config->min_presence;
     cfg.intra_op_threads = config->intra_op_threads;
+    cfg.redetect_interval = config->redetect_interval;
 
     auto handle = std::make_unique<ht_tracker>();
     handle->tracker = std::make_unique<ht::HandTrackerOnnx>(cfg);

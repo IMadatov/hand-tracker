@@ -40,6 +40,7 @@ struct Options {
   int height = 720;
   int max_hands = 2;
   int threads = 2;
+  int redetect_interval = 4;
   int frames = 0;
   bool mirror = true;
   bool fixture = false;
@@ -52,8 +53,9 @@ void PrintUsage(const char* argv0) {
             << "  --device PATH     V4L2 video device (default: /dev/video0)\n"
             << "  --width N         Requested frame width (default: 1280)\n"
             << "  --height N        Requested frame height (default: 720)\n"
-            << "  --max-hands N     Maximum hands to track (default: 2)\n"
-            << "  --threads N       ONNX Runtime intra-op threads (default: 2)\n"
+            << "  --max-hands N           Maximum hands to track (default: 2)\n"
+            << "  --threads N             ONNX Runtime intra-op threads (default: 2)\n"
+            << "  --redetect-interval N   Palm re-detect interval when slots are free (default: 4)\n"
             << "  --no-mirror       Disable horizontal webcam mirroring\n"
             << "  --fixture         Use bundled hand_rgb fixture instead of camera\n"
             << "  --frames N        Stop after N frames (0 = until quit)\n"
@@ -110,6 +112,13 @@ bool ParseArgs(int argc, char** argv, Options& opts, std::string& error) {
       const char* v = need_value("--threads");
       if (!v || !ParseInt(v, opts.threads) || opts.threads <= 0) {
         error = "invalid --threads";
+        return false;
+      }
+    } else if (arg == "--redetect-interval") {
+      const char* v = need_value("--redetect-interval");
+      if (!v || !ParseInt(v, opts.redetect_interval) ||
+          opts.redetect_interval <= 0) {
+        error = "invalid --redetect-interval";
         return false;
       }
     } else if (arg == "--frames") {
@@ -640,6 +649,7 @@ int main(int argc, char** argv) {
   cfg.landmark_model_path = HT_LANDMARK_MODEL_PATH;
   cfg.max_hands = opts.max_hands;
   cfg.intra_op_threads = opts.threads;
+  cfg.redetect_interval = opts.redetect_interval;
 
   char err_buf[256] = {};
   std::unique_ptr<ht_tracker, decltype(&ht_tracker_destroy)> tracker(
